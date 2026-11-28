@@ -26,7 +26,7 @@ func (u *PlaceOrderUseCase) Execute(ctx context.Context, cmd PlaceOrderCommand) 
     if err != nil {
         return err
     }
-    if err := order.Place(cmd.PaymentMethod); err != nil { // ルールは集約が判断
+    if err := order.Place(cmd.DeliveryOption); err != nil { // ルールは集約が判断
         return err
     }
     if err := u.orders.Save(ctx, order); err != nil {
@@ -43,7 +43,7 @@ func (u *PlaceOrderUseCase) Execute(ctx context.Context, cmd PlaceOrderCommand) 
 | `ctx context.Context` | 処理の期限や中止の合図を運ぶ Go 標準の引数(L10 ch03) |
 | `cmd PlaceOrderCommand` | ユースケースへの入力をまとめた構造体。「注文を確定してください」というコマンド(L10 ch03)にあたる |
 | `order, err := u.orders.Find(...)` | 1. 集約を取得する。見つからなければエラーを返して終わる |
-| `order.Place(cmd.PaymentMethod)` | 2. 確定してよいかの判断は集約に任せる |
+| `order.Place(cmd.DeliveryOption)` | 2. 確定してよいかの判断は集約に任せる |
 | `u.orders.Save(ctx, order)` | 3. 保存する |
 | `u.events.Publish(ctx, order.PullEvents()...)` | 4. 溜まったイベント(L10 ch02)を発行する。`...` は「スライスの中身をばらして、1つずつ引数として渡す」という意味 |
 
@@ -76,7 +76,7 @@ type Order struct {
 var ErrAlreadyPlaced = errors.New("この注文はすでに確定しています")
 
 // ビジネスルールは集約が判断する
-func (o *Order) Place(paymentMethod string) error {
+func (o *Order) Place(deliveryOption string) error {
 	if o.status == "確定" {
 		return ErrAlreadyPlaced
 	}
@@ -104,7 +104,7 @@ type EventPublisher interface {
 // ユースケースへの入力(コマンド)
 type PlaceOrderCommand struct {
 	OrderID       OrderID
-	PaymentMethod string
+	DeliveryOption string
 }
 
 type PlaceOrderUseCase struct {
@@ -117,7 +117,7 @@ func (u *PlaceOrderUseCase) Execute(ctx context.Context, cmd PlaceOrderCommand) 
 	if err != nil {
 		return err
 	}
-	if err := order.Place(cmd.PaymentMethod); err != nil { // ルールは集約が判断
+	if err := order.Place(cmd.DeliveryOption); err != nil { // ルールは集約が判断
 		return err
 	}
 	if err := u.orders.Save(ctx, order); err != nil {
@@ -155,7 +155,7 @@ func main() {
 	repo := &memRepo{data: map[OrderID]*Order{"o-001": {id: "o-001", status: "下書き"}}}
 	uc := &PlaceOrderUseCase{orders: repo, events: printPublisher{}}
 	ctx := context.Background()
-	cmd := PlaceOrderCommand{OrderID: "o-001", PaymentMethod: "card"}
+	cmd := PlaceOrderCommand{OrderID: "o-001", DeliveryOption: "standard"}
 
 	fmt.Println("1回目:")
 	fmt.Println("  結果:", uc.Execute(ctx, cmd))
@@ -617,7 +617,7 @@ HTTP ステータスは、HTTP レスポンスに付ける「結果の種類」�
 
 正解: **3**
 
-ビジネスルールの最終防衛線はドメイン層です。値オブジェクト Quantity の生成時に検証すれば、HTTP・バッチ・CLIなどどの入口から来ても不正値は存在できません。フロントエンドやPydantic/structタグの検証はユーザー体験のための早期チェックとして有効ですが、別経路をすり抜けます。DB制約も保険にはなりますが、エラーがドメインの言葉にならず、ルールがコードから見えなくなるため「のみ」に頼るのは不適切です。
+ビジネスルールの最終防衛線はドメイン層です。値オブジェクト Quantity の生成時に検証すれば、HTTP・バッチ・CLIなどどの入口から来ても不正値は存在できません。フロントエンドやPydantic/structタグの検証はユーザー体験のための早期チェックとして有効ですが、別経路をすり抜けます。DB制約も安全網にはなりますが、エラーがドメインの言葉にならず、ルールがコードから見えなくなるため「のみ」に頼るのは不適切です。
 
 </details>
 
