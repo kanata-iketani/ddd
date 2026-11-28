@@ -13,14 +13,14 @@ ECサイトの例を文字で描くと、次のようになります。`U` は�
 ```text
 [会員]             U ───→ D [注文]
 [注文]             U ───→ D [配送]
-[外部決済サービス] U ───→ D [注文]
+[住所検索サービス] U ───→ D [注文]
 ```
 
 | 線 | 読み方 |
 |---|---|
 | 会員 → 注文 | 注文は、会員の API から会員情報を受け取って使っている |
 | 注文 → 配送 | 配送は、注文から「どこに何を送るか」を受け取っている |
-| 外部決済サービス → 注文 | 注文は、社外の決済サービスの API を呼んで支払いを処理している |
+| 住所検索サービス → 注文 | 注文は、社外の住所検索サービス(郵便番号から住所を引くサービス)の API を呼んで配送先の住所を補っている |
 
 **依存している**とは、相手がいないと自分が動かない、相手が変わると自分も直す必要がある、という関係のことです。
 
@@ -193,7 +193,7 @@ ECサイトでの具体例です。
 
 </details>
 
-**問3.** 大手決済ベンダーの API 仕様には交渉の余地がなく、支払いの社内モデルをベンダーの構造にそのまま合わせて実装しました。この選択はどのパターンでしょう?
+**問3.** 大手運送会社の集荷 API の仕様には交渉の余地がなく、配送の社内モデルを運送会社の構造にそのまま合わせて実装しました。この選択はどのパターンでしょう?
 
 1. 順応者 (Conformist)
 2. パートナーシップ (Partnership)
@@ -204,7 +204,7 @@ ECサイトでの具体例です。
 
 正解: **1**
 
-上流(ベンダー)のモデルをそのまま受け入れるのは順応者です。交渉の余地がない外部ベンダー相手では合理的な選択になりえます(変換層を書くコストを節約できる)。パートナーシップや顧客/供給者は交渉・協調チャンネルがある場合のパターンなので不適です。公表された言語は業界標準フォーマットで会話するパターンで、特定ベンダーの独自仕様に従うこととは異なります。順応者の弱点はベンダーモデルの歪みが自モデルへ侵食することで、それが痛み始めたら ACL を検討します。
+上流(運送会社)のモデルをそのまま受け入れるのは順応者です。交渉の余地がない外部の会社が相手では合理的な選択になりえます(変換層を書くコストを節約できる)。パートナーシップや顧客/供給者は交渉・協調チャンネルがある場合のパターンなので不適です。公表された言語は業界標準フォーマットで会話するパターンで、特定の会社の独自仕様に従うこととは異なります。順応者の弱点は相手のモデルの歪みが自モデルへ侵食することで、それが痛み始めたら ACL を検討します。
 
 </details>
 
@@ -246,7 +246,7 @@ ECサイトでの具体例です。
 
 ### 腐敗防止層 (Anti-Corruption Layer, ACL)
 
-外部のモデルを**自分のコンテキストの入口で自分のモデルへ変換する層**です。レガシーシステム(長年使われてきた古いシステム)や外部 SaaS(Software as a Service。ネット経由で使う他社のサービス。決済サービスなど)との連携の定番で、相手の型・用語・構造がドメイン層(業務ルールを書くコードの置き場。L12 で詳しく扱います)へ漏れるのを防ぎます。
+外部のモデルを**自分のコンテキストの入口で自分のモデルへ変換する層**です。レガシーシステム(長年使われてきた古いシステム)や外部 SaaS(Software as a Service。ネット経由で使う他社のサービス。運送会社の集荷予約サービスなど)との連携の定番で、相手の型・用語・構造がドメイン層(業務ルールを書くコードの置き場。L12 で詳しく扱います)へ漏れるのを防ぎます。
 
 「腐敗」とは、相手の都合の名前や符号(`stat=9` で失敗、など)が自分のコードに入り込み、自分たちのユビキタス言語(L2)が崩れていくことを指します。
 
@@ -255,47 +255,47 @@ ECサイトでの具体例です。
 外部サービスの API は、結果を **JSON** という文字の形式で返すことがよくあります。JSON は `{"名前": 値, ...}` の形でデータを表す書き方で、Python の辞書(dict)とほぼ同じ見た目です。
 
 ```text
-{"stat": 0, "amt": "1500"}
+{"stat": 0, "fee": "1500"}
 ```
 
-この決済サービスは「`stat` が 0 なら成功、9 なら失敗」「金額 `amt` は文字列」という、相手の都合の形でデータを返してきます。
+この運送会社の集荷 API は「`stat` が 0 なら集荷の受付成功、9 なら受付不可」「送料 `fee` は文字列」という、相手の都合の形でデータを返してきます。
 
 ### ACL のコード
 
 ```go
-// 外部決済SaaSのレスポンス(相手の都合のモデル)
-type rawPayment struct {
+// 運送会社の集荷 API のレスポンス(相手の都合のモデル)
+type rawPickup struct {
     Stat int    `json:"stat"` // 0=OK, 9=NG という相手の符号
-    Amt  string `json:"amt"`  // 文字列の金額
+    Fee  string `json:"fee"`  // 文字列の送料
 }
 
 // ACL: 相手のモデル → 自分のドメインモデルへ変換
-func toDomain(r rawPayment) (domain.Payment, error) {
-    amount, err := domain.NewMoney(r.Amt) // 値オブジェクトで検証
+func toDomain(r rawPickup) (domain.Pickup, error) {
+    fee, err := domain.NewMoney(r.Fee) // 値オブジェクトで検証
     if err != nil {
-        return domain.Payment{}, err
+        return domain.Pickup{}, err
     }
-    return domain.NewPayment(amount, r.Stat == 0), nil
+    return domain.NewPickup(fee, r.Stat == 0), nil
 }
 ```
 
 | 部分 | 意味 |
 |---|---|
-| `type rawPayment struct` | 相手の返す JSON をそのまま受け取るための型。raw は「生の(未加工の)」 |
+| `type rawPickup struct` | 相手の返す JSON をそのまま受け取るための型。raw は「生の(未加工の)」 |
 | 行末の `json:"stat"` | **struct タグ**。フィールドに付けるメモ書きで、バッククォート記号で囲んで書く。ここでは「JSON の `stat` という項目をこのフィールドに入れる」という対応を表す |
-| `func toDomain(r rawPayment) (domain.Payment, error)` | 相手の形 `rawPayment` を受け取り、自分の形 `domain.Payment` に変換する関数。戻り値を `( , )` で**2つ**返す(**多値返し**) |
+| `func toDomain(r rawPickup) (domain.Pickup, error)` | 相手の形 `rawPickup` を受け取り、自分の形 `domain.Pickup`(集荷の予約)に変換する関数。戻り値を `( , )` で**2つ**返す(**多値返し**) |
 | `domain.` | `domain` パッケージ(自分たちのドメインモデルを置いたパッケージ)のもの、という意味 |
-| `amount, err := domain.NewMoney(r.Amt)` | 文字列の金額から `Money`(金額を表す値オブジェクト。L7 で詳しく)を作る。戻り値2つを `amount` と `err` で同時に受け取る |
+| `fee, err := domain.NewMoney(r.Fee)` | 文字列の送料から `Money`(金額を表す値オブジェクト。L7 で詳しく)を作る。戻り値2つを `fee` と `err` で同時に受け取る |
 | `if err != nil { ... }` | エラーが `nil` ではない=失敗したなら、の意味。Go で最もよく見る形 |
-| `return domain.Payment{}, err` | 失敗時は、空の Payment と受け取ったエラーをそのまま返す |
-| `r.Stat == 0` | 「stat が 0 か」の判定。結果は `true`/`false` の真偽値になり、それを「成功したか」として渡す |
+| `return domain.Pickup{}, err` | 失敗時は、空の Pickup と受け取ったエラーをそのまま返す |
+| `r.Stat == 0` | 「stat が 0 か」の判定。結果は `true`/`false` の真偽値になり、それを「受け付けられたか」として渡す |
 | `return ..., nil` | 成功時は、変換結果とエラーなし(`nil`)を返す |
 
 Go では「結果とエラーの2つを返し、受け取った側がすぐ `if err != nil` で確かめる」のが決まった書き方です。Python の `try / except` に当たります。
 
 ### 動かして確かめる
 
-`domain` パッケージの中身も含めて、1ファイルで動く形にしたものです(本来 `Money` や `Payment` は `domain` パッケージにあります)。
+`domain` パッケージの中身も含めて、1ファイルで動く形にしたものです(本来 `Money` や `Pickup` は `domain` パッケージにあります)。
 
 ```go
 package main
@@ -318,36 +318,36 @@ func NewMoney(s string) (Money, error) {
 	return Money{amount: n}, nil
 }
 
-type Payment struct {
-	Amount    Money
-	Succeeded bool
+type Pickup struct {
+	Fee      Money
+	Accepted bool
 }
 
-func NewPayment(m Money, ok bool) Payment { return Payment{Amount: m, Succeeded: ok} }
+func NewPickup(fee Money, ok bool) Pickup { return Pickup{Fee: fee, Accepted: ok} }
 
-// ===== 外部決済サービスのレスポンス(相手の都合のモデル) =====
-type rawPayment struct {
+// ===== 運送会社の集荷 API のレスポンス(相手の都合のモデル) =====
+type rawPickup struct {
 	Stat int    `json:"stat"` // 0=OK, 9=NG という相手の符号
-	Amt  string `json:"amt"`  // 文字列の金額
+	Fee  string `json:"fee"`  // 文字列の送料
 }
 
 // ACL: 相手のモデル → 自分のドメインモデルへ変換
-func toDomain(r rawPayment) (Payment, error) {
-	amount, err := NewMoney(r.Amt) // 値オブジェクトで検証
+func toDomain(r rawPickup) (Pickup, error) {
+	fee, err := NewMoney(r.Fee) // 値オブジェクトで検証
 	if err != nil {
-		return Payment{}, err
+		return Pickup{}, err
 	}
-	return NewPayment(amount, r.Stat == 0), nil
+	return NewPickup(fee, r.Stat == 0), nil
 }
 
 func main() {
 	for _, body := range []string{
-		`{"stat": 0, "amt": "1500"}`,
-		`{"stat": 9, "amt": "1500"}`,
-		`{"stat": 0, "amt": "abc"}`,
+		`{"stat": 0, "fee": "1500"}`,
+		`{"stat": 9, "fee": "1500"}`,
+		`{"stat": 0, "fee": "abc"}`,
 	} {
-		var r rawPayment
-		json.Unmarshal([]byte(body), &r) // JSON の文字列を rawPayment に読み込む
+		var r rawPickup
+		json.Unmarshal([]byte(body), &r) // JSON の文字列を rawPickup に読み込む
 		p, err := toDomain(r)
 		fmt.Printf("%+v / err=%v\n", p, err)
 	}
@@ -360,24 +360,24 @@ func main() {
 | `"金額が不正です: " + s` | 文字列の連結 |
 | `for _, body := range []string{...}` | スライスの要素を1つずつ `body` に入れて繰り返す(Python の `for body in [...]`)。`_` は使わない値(番号)を捨てる記号 |
 | `{"stat": 0, ...}` を囲む記号 | バッククォート記号で囲んだ文字列は、`"` を含んでいてもそのまま書ける |
-| `var r rawPayment` | 空の `rawPayment` 型の変数 `r` を用意する |
+| `var r rawPickup` | 空の `rawPickup` 型の変数 `r` を用意する |
 | `json.Unmarshal([]byte(body), &r)` | JSON の文字列を読み、struct タグの対応どおりに `r` のフィールドへ値を入れる。`&r` は `r` の場所(L1 で見たポインタ)を渡して、中身を書き換えてもらう |
 | `fmt.Printf("%+v / err=%v\n", p, err)` | 書式を指定して表示する。`%+v` は struct をフィールド名つきで、`%v` は値をそのまま表示。`\n` は改行 |
 
 ```text
-{Amount:{amount:1500} Succeeded:true} / err=<nil>
-{Amount:{amount:1500} Succeeded:false} / err=<nil>
-{Amount:{amount:0} Succeeded:false} / err=金額が不正です: abc
+{Fee:{amount:1500} Accepted:true} / err=<nil>
+{Fee:{amount:1500} Accepted:false} / err=<nil>
+{Fee:{amount:0} Accepted:false} / err=金額が不正です: abc
 ```
 
-`stat: 0` は「成功 (`Succeeded:true`)」、`stat: 9` は「失敗 (`Succeeded:false`)」という自分の言葉に変換されました。金額が `"abc"` のような不正な値は、境界で検証されてエラーになり、ドメインの内側には入りません。ドメイン層のコードは `stat` や `9` という相手の符号を一切知らずに済みます。
+`stat: 0` は「受付成功 (`Accepted:true`)」、`stat: 9` は「受付不可 (`Accepted:false`)」という自分の言葉に変換されました。送料が `"abc"` のような不正な値は、境界で検証されてエラーになり、ドメインの内側には入りません。ドメイン層のコードは `stat` や `9` という相手の符号を一切知らずに済みます。
 
-変換はドメイン層の外側(インフラ層: DB や外部サービスとのやり取りを受け持つコードの置き場、連携アダプタ: 外部とつなぐための変換部品)に置き、ドメイン層は自分の言葉だけで書き続けます。決済サービスが API の形を変えても、直すのは `toDomain` だけです。
+変換はドメイン層の外側(インフラ層: DB や外部サービスとのやり取りを受け持つコードの置き場、連携アダプタ: 外部とつなぐための変換部品)に置き、ドメイン層は自分の言葉だけで書き続けます。運送会社が API の形を変えても、直すのは `toDomain` だけです。
 
 ### 上流側の公開パターン
 
 - **公開ホストサービス (Open Host Service, OHS)**: 上流が、特定の下流向けではない**安定した公開 API** を提供する。たとえば商品カタログチームが、10の下流チームそれぞれに専用 API を作る代わりに、誰でも使える1つの API を仕様書つきで公開する
-- **公表された言語 (Published Language, PL)**: 業界標準や公開仕様のフォーマット(例: 予定表の標準形式 iCalendar、銀行間の振込データの標準形式である全銀フォーマット)で会話する。OHS とセットで使われることが多い
+- **公表された言語 (Published Language, PL)**: 業界標準や公開仕様のフォーマット(例: 予定表の標準形式 iCalendar、商品につける共通の番号の規格である JAN コード)で会話する。OHS とセットで使われることが多い
 
 ### 別々の道 (Separate Ways)
 
@@ -474,29 +474,29 @@ ACL は「境界で変換し、内側(ドメイン層)には自分の言葉し�
 **問6.** Go の次のコードの説明として正しいものはどれでしょう？
 
 ```go
-amount, err := domain.NewMoney(r.Amt)
+fee, err := domain.NewMoney(r.Fee)
 if err != nil {
-    return domain.Payment{}, err
+    return domain.Pickup{}, err
 }
 ```
 
-1. err が nil のときだけ、空の Payment とエラーを返す
-2. NewMoney は値を1つだけ返し、amount と err には同じ値が入る
+1. err が nil のときだけ、空の Pickup とエラーを返す
+2. NewMoney は値を1つだけ返し、fee と err には同じ値が入る
 3. `:=` は2つの値が等しいかどうかを比べる演算子である
-4. NewMoney は結果とエラーの2つを返し、エラーがあれば(nil でなければ)空の Payment とそのエラーを返して処理を終える
+4. NewMoney は結果とエラーの2つを返し、エラーがあれば(nil でなければ)空の Pickup とそのエラーを返して処理を終える
 
 <details><summary>答えと解説</summary>
 
 正解: **4**
 
-Go の関数は値を2つ以上返せ(多値返し)、「結果, エラー」の順に返すのが定番です。`:=` は新しい変数を作って値を入れる記号で、比較ではありません(比較は `==`)。`err != nil` は「エラーが nil ではない=失敗した」ときに真になるので、失敗時に空の Payment とエラーを返して終わります。成功時(err が nil)は if の中に入らず次へ進みます。
+Go の関数は値を2つ以上返せ(多値返し)、「結果, エラー」の順に返すのが定番です。`:=` は新しい変数を作って値を入れる記号で、比較ではありません(比較は `==`)。`err != nil` は「エラーが nil ではない=失敗した」ときに真になるので、失敗時に空の Pickup とエラーを返して終わります。成功時(err が nil)は if の中に入らず次へ進みます。
 
 </details>
 
 **問7.** 次の struct で、フィールド Stat の行末に書かれた `json:"stat"` の役割として正しいものはどれでしょう？
 
 ```go
-type rawPayment struct {
+type rawPickup struct {
     Stat int `json:"stat"`
 }
 ```
