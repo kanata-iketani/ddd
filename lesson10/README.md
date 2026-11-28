@@ -8,34 +8,34 @@
 
 ドメインの操作の多くは、エンティティ(ID で見分けるオブジェクト。L6)か値オブジェクト(値で比べる不変のオブジェクト。L7)のメソッドとして置けます。しかし、どちらにも自然に置けない操作が残ります。
 
-典型例が**口座間送金**です。「Aの口座から引き落とし、Bの口座に入金する」という操作は、2つの口座エンティティにまたがります。`a.TransferTo(b, amount)` とすると口座Aが口座Bの内部事情を知りすぎますし、逆向きにしても不自然さは消えません。また「ユーザー名の重複チェック」は全ユーザーを見渡す必要があり、1人のユーザーエンティティの中には置けません。
+典型例が**倉庫間の在庫移動**です。家具通販の会社が「A倉庫の本棚を3個出庫して、B倉庫に入庫する」という操作は、2つの在庫エンティティ(倉庫ごとの、ある商品の在庫)にまたがります。`a.MoveTo(b, qty)` とすると A倉庫の在庫が B倉庫の在庫の内部事情を知りすぎますし、逆向きにしても不自然さは消えません。また「ユーザー名の重複チェック」は全ユーザーを見渡す必要があり、1人のユーザーエンティティの中には置けません。
 
 こうした操作の受け皿が**ドメインサービス (Domain Service)** です。「エンティティにも値オブジェクトにも属さない、ドメインの操作だけを持つオブジェクト」です。
 
 ```go
-// 2つの口座にまたがる操作はドメインサービスに
-type TransferService struct{}
+// 2つの在庫にまたがる操作はドメインサービスに
+type StockTransferService struct{}
 
-func (s TransferService) Transfer(from, to *Account, amount Money) error {
-    if err := from.Withdraw(amount); err != nil {
+func (s StockTransferService) Move(from, to *Stock, qty Quantity) error {
+    if err := from.Ship(qty); err != nil {
         return err
     }
-    return to.Deposit(amount)
+    return to.Receive(qty)
 }
 ```
 
 | 部分 | 意味 |
 |---|---|
-| `type TransferService struct{}` | フィールドが1つもない構造体。データを持たず、メソッドだけを持つ入れ物 |
-| `func (s TransferService) Transfer(...)` | TransferService のメソッド。レシーバが `*` なしの値レシーバ(L7)なのは、変更する中身がないため |
-| `from, to *Account` | `from` と `to` の2つの引数が、どちらも `*Account`(口座へのポインタ)型。同じ型が続くときはまとめて書ける |
-| `if err := from.Withdraw(amount); err != nil {` | 「Withdraw を呼んで結果を err に入れ、err が nil でなければ」。`;` の前で変数を作り、後ろで判定する1行の書き方。この err は if の中だけで使える |
-| `return err` | 引き落としに失敗したら、入金せずにそのエラーを返す |
-| `return to.Deposit(amount)` | 入金し、Deposit が返したエラー(成功なら nil)をそのまま返す |
+| `type StockTransferService struct{}` | フィールドが1つもない構造体。データを持たず、メソッドだけを持つ入れ物 |
+| `func (s StockTransferService) Move(...)` | StockTransferService のメソッド。レシーバが `*` なしの値レシーバ(L7)なのは、変更する中身がないため |
+| `from, to *Stock` | `from` と `to` の2つの引数が、どちらも `*Stock`(在庫へのポインタ)型。同じ型が続くときはまとめて書ける |
+| `if err := from.Ship(qty); err != nil {` | 「Ship(出庫)を呼んで結果を err に入れ、err が nil でなければ」。`;` の前で変数を作り、後ろで判定する1行の書き方。この err は if の中だけで使える |
+| `return err` | 出庫に失敗したら、入庫せずにそのエラーを返す |
+| `return to.Receive(qty)` | 入庫し、Receive が返したエラー(成功なら nil)をそのまま返す |
 
 ### 動かして確かめる
 
-口座エンティティも含めた完全版です。A の残高 10000 円から 3000 円、続けて 20000 円を B に送ります。
+在庫エンティティも含めた完全版です。A倉庫の在庫 10 個から 3 個、続けて 20 個を B倉庫に移します。
 
 ```go
 package main
@@ -45,68 +45,68 @@ import (
 	"fmt"
 )
 
-type Money int64 // 簡単のため円の整数で表す
+type Quantity int // 個数
 
-// 口座エンティティ
-type Account struct {
-	id      string
-	balance Money
+// 在庫エンティティ(ある倉庫にある、ある商品の在庫)
+type Stock struct {
+	warehouse string
+	quantity  Quantity
 }
 
-func (a *Account) Withdraw(m Money) error {
-	if a.balance < m {
-		return errors.New("残高不足")
+func (s *Stock) Ship(q Quantity) error {
+	if s.quantity < q {
+		return errors.New("在庫不足")
 	}
-	a.balance -= m
+	s.quantity -= q
 	return nil
 }
 
-func (a *Account) Deposit(m Money) error {
-	if m <= 0 {
-		return errors.New("入金額は1円以上")
+func (s *Stock) Receive(q Quantity) error {
+	if q <= 0 {
+		return errors.New("入庫数は1個以上")
 	}
-	a.balance += m
+	s.quantity += q
 	return nil
 }
 
-// 2つの口座にまたがる操作はドメインサービスに
-type TransferService struct{}
+// 2つの在庫にまたがる操作はドメインサービスに
+type StockTransferService struct{}
 
-func (s TransferService) Transfer(from, to *Account, amount Money) error {
-	if err := from.Withdraw(amount); err != nil {
+func (s StockTransferService) Move(from, to *Stock, qty Quantity) error {
+	if err := from.Ship(qty); err != nil {
 		return err
 	}
-	return to.Deposit(amount)
+	return to.Receive(qty)
 }
 
 func main() {
-	a := &Account{id: "A", balance: 10000}
-	b := &Account{id: "B", balance: 0}
-	svc := TransferService{}
+	a := &Stock{warehouse: "A", quantity: 10}
+	b := &Stock{warehouse: "B", quantity: 0}
+	svc := StockTransferService{}
 
-	err := svc.Transfer(a, b, 3000)
-	fmt.Println("1回目:", err, "/ A =", a.balance, "B =", b.balance)
+	err := svc.Move(a, b, 3)
+	fmt.Println("1回目:", err, "/ A =", a.quantity, "B =", b.quantity)
 
-	err = svc.Transfer(a, b, 20000)
-	fmt.Println("2回目:", err, "/ A =", a.balance, "B =", b.balance)
+	err = svc.Move(a, b, 20)
+	fmt.Println("2回目:", err, "/ A =", a.quantity, "B =", b.quantity)
 }
 ```
 
 実行結果:
 
 ```text
-1回目: <nil> / A = 7000 B = 3000
-2回目: 残高不足 / A = 7000 B = 3000
+1回目: <nil> / A = 7 B = 3
+2回目: 在庫不足 / A = 7 B = 3
 ```
 
-1回目は成功し(`<nil>` はエラーなし)、A が 7000 円、B が 3000 円になりました。2回目は A の残高 7000 円に対して 20000 円なので、Withdraw が「残高不足」を返し、Transfer は入金に進まずにそのエラーを返しています。残高の検査は口座エンティティ自身(`Withdraw`)が持ち、ドメインサービスは「引き落としてから入金する」という2つの口座にまたがる手順だけを持っている点が要所です。
+1回目は成功し(`<nil>` はエラーなし)、A が 7 個、B が 3 個になりました。2回目は A の在庫 7 個に対して 20 個なので、Ship が「在庫不足」を返し、Move は入庫に進まずにそのエラーを返しています。在庫数の検査は在庫エンティティ自身(`Ship`)が持ち、ドメインサービスは「出庫してから入庫する」という2つの在庫にまたがる手順だけを持っている点が要所です。
 
 ### ドメインサービスの特徴
 
 | 特徴 | 説明 |
 |---|---|
-| 状態を持たない (stateless) | 業務データをフィールドに持たず、引数で受け取って操作する。上の `TransferService{}` はどこで作っても同じ動きをする |
-| ユビキタス言語の動詞 | 「送金する」「割り当てる」など、ドメインの操作そのものを名前にする(ユビキタス言語は L2) |
+| 状態を持たない (stateless) | 業務データをフィールドに持たず、引数で受け取って操作する。上の `StockTransferService{}` はどこで作っても同じ動きをする |
+| ユビキタス言語の動詞 | 「移動する」「割り当てる」など、ドメインの操作そのものを名前にする(ユビキタス言語は L2) |
 | ドメイン層に属する | DB や外部 API の都合は持ち込まない(それはインフラ層の仕事。層の分け方は L12) |
 
 「ユーザー名の重複チェック」なら、ドメインサービスに `IsDuplicated(name)` のようなメソッドを置き、その中身では全ユーザーを検索する係(リポジトリ。L11)を使って同じ名前がいないかを調べます。DB のユニーク制約(同じ値の行を2つ入れられなくする DB の設定)を最後の安全網として併用するのはよいことですが、それだけだと「一意である」という業務ルールがコードのどこにも現れません。
@@ -123,7 +123,7 @@ func main() {
 |---|---|---|
 | 注文は発送前ならキャンセルできる | 注文エンティティ | 注文自身の状態だけで決まる |
 | 金額どうしの足し算 | Money 値オブジェクト | 値だけで計算が完結する |
-| 口座Aから口座Bへ送金 | ドメインサービス | 2つのエンティティにまたがる |
+| A倉庫からB倉庫へ在庫を移動 | ドメインサービス | 2つのエンティティにまたがる |
 | 過去の全注文を集計して送料無料か判定 | ドメインサービス | 多数の注文(集約)を見渡す必要がある |
 
 この順で考えると、モデルの表現力を保ったまま、置き場所の迷いがなくなります。なお、ユースケースの進行役(トランザクション開始や DTO 変換。DTO は画面や API とやりとりするためのデータの形)は**アプリケーションサービス**の仕事で、ドメインサービスとは別物です。この区別は第12章で詳しく扱います。HTTP ハンドラ(コントローラ。Web からのリクエストを最初に受け取る関数)も、業務ルールの置き場所ではありません。
@@ -205,18 +205,18 @@ func main() {
 
 </details>
 
-**問6.** 本文の TransferService で、残高 7000 円の口座 A から口座 B へ 20000 円を `Transfer(a, b, 20000)` しました。結果として正しいものはどれでしょう？
+**問6.** 本文の StockTransferService で、在庫 7 個の A倉庫から B倉庫へ 20 個を `Move(a, b, 20)` しました。結果として正しいものはどれでしょう？
 
-1. B に 20000 円が入金され、A の残高はマイナスになる
-2. 「残高不足」のエラーが返り、Deposit は呼ばれないので A も B も残高は変わらない
-3. A から 7000 円だけ引き落とされ、B に 7000 円が入金される
-4. TransferService が残高を検査し、ドメインサービスの中で残高を直接書き換える
+1. B に 20 個が入庫され、A の在庫数はマイナスになる
+2. 「在庫不足」のエラーが返り、Receive は呼ばれないので A も B も在庫数は変わらない
+3. A から 7 個だけ出庫され、B に 7 個が入庫される
+4. StockTransferService が在庫数を検査し、ドメインサービスの中で在庫数を直接書き換える
 
 <details><summary>答えと解説</summary>
 
 正解: **2**
 
-Transfer はまず from.Withdraw を呼びます。Withdraw は口座エンティティ自身のルールとして「残高 < 引き落とし額」なら残高を変えずにエラーを返すので、Transfer は `if err != nil { return err }` で入金に進まず終わります。そのため A も B も変わりません。マイナス残高や一部だけの引き落としはこのコードには書かれていません。残高の検査はエンティティ(Withdraw)が持ち、ドメインサービスは2つの口座にまたがる手順だけを持つ、という分担がこの例の要点です。
+Move はまず from.Ship を呼びます。Ship は在庫エンティティ自身のルールとして「在庫数 < 出庫数」なら在庫数を変えずにエラーを返すので、Move は `if err != nil { return err }` で入庫に進まず終わります。そのため A も B も変わりません。マイナスの在庫や一部だけの出庫はこのコードには書かれていません。在庫数の検査はエンティティ(Ship)が持ち、ドメインサービスは2つの在庫にまたがる手順だけを持つ、という分担がこの例の要点です。
 
 </details>
 
@@ -224,12 +224,12 @@ Transfer はまず from.Withdraw を呼びます。Withdraw は口座エンテ�
 
 ### ドメインイベントとは
 
-**ドメインイベント (Domain Event)** は「ドメインで実際に起きた出来事」をオブジェクトにしたものです。名前は必ず**過去形**にします: `OrderPlaced`(注文が確定した)、`PaymentCompleted`(支払いが完了した)。ドメインエキスパートの「注文が確定**したら**、ポイントを付与する」という言葉の「〜したら」の部分がそのままイベントになります。つまりイベント名もユビキタス言語(L2)の一部です。
+**ドメインイベント (Domain Event)** は「ドメインで実際に起きた出来事」をオブジェクトにしたものです。名前は必ず**過去形**にします: `OrderPlaced`(注文が確定した)、`StockReserved`(在庫が引き当てられた)。ドメインエキスパートの「注文が確定**したら**、ポイントを付与する」という言葉の「〜したら」の部分がそのままイベントになります。つまりイベント名もユビキタス言語(L2)の一部です。
 
 | 業務の言葉 | イベント名 | イベントを受けて動く側の例 |
 |---|---|---|
 | 注文が確定したら | `OrderPlaced` | ポイントを付与する・確認メールを送る |
-| 支払いが完了したら | `PaymentCompleted` | 発送の準備を始める |
+| 在庫が引き当てられたら | `StockReserved` | 発送の準備を始める |
 | 商品が発送されたら | `OrderShipped` | 配送状況のお知らせを送る |
 
 ```go
@@ -398,7 +398,7 @@ func main() {
 
 </details>
 
-**問2.** 「注文が確定したら、別集約であるポイント口座にポイントを付与する」の実現方法として最も適切なのはどれでしょう?
+**問2.** 「注文が確定したら、別集約であるポイント台帳にポイントを付与する」の実現方法として最も適切なのはどれでしょう?
 
 1. 注文集約の Place メソッド内でポイント集約を取得し、直接更新する
 2. アプリケーションサービスで注文とポイントを同一トランザクションで必ず同時更新する
@@ -454,7 +454,7 @@ func main() {
 
 正解: **2**
 
-「注文が確定したら」「支払いが完了したら」というエキスパートの言葉の「〜したら」が OrderPlaced や PaymentCompleted というイベントになります。つまりイベントはユビキタス言語の語彙そのものです。RowUpdated のような技術用語はどの業務の出来事なのかが消えてしまい、DB変更ログ(CDC)とドメインイベントは粒度も目的も別物です。言語(日本語/英語)の指定はDDDにはなく、チームで一貫していることが重要です。
+「注文が確定したら」「在庫が引き当てられたら」というエキスパートの言葉の「〜したら」が OrderPlaced や StockReserved というイベントになります。つまりイベントはユビキタス言語の語彙そのものです。RowUpdated のような技術用語はどの業務の出来事なのかが消えてしまい、DB変更ログ(CDC)とドメインイベントは粒度も目的も別物です。言語(日本語/英語)の指定はDDDにはなく、チームで一貫していることが重要です。
 
 </details>
 
@@ -673,7 +673,7 @@ DB とブローカという2つの異なるシステムを1操作で更新しよ
 
 </details>
 
-**問4.** あるコンテキストが発行する OrderPlaced イベントに、注文の全明細・顧客の住所・支払い方法・在庫スナップショットまで詰め込んだところ、購読側が次々と不要な依存を背負い、イベント構造の変更が多数のサービスに波及するようになりました。設計指針として最も適切なのはどれですか。
+**問4.** あるコンテキストが発行する OrderPlaced イベントに、注文の全明細・顧客の住所・配送方法・在庫スナップショットまで詰め込んだところ、購読側が次々と不要な依存を背負い、イベント構造の変更が多数のサービスに波及するようになりました。設計指針として最も適切なのはどれですか。
 
 1. イベントは小さく保ち、識別子と最小限の事実だけを載せ、詳細が必要な購読者は参照して取得する
 2. 将来どの購読者が何を必要とするか分からないので、むしろ関連データを可能な限り全て載せておく
