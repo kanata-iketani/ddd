@@ -39,14 +39,14 @@
 // domain/order/repository.go — ドメイン層(インターフェースだけ)
 type OrderRepository interface {
     FindByID(id OrderID) (*Order, error)
-    FindUnpaidOrders() ([]*Order, error) // ドメインの言葉で命名
+    FindUnshippedOrders() ([]*Order, error) // ドメインの言葉で命名
     Save(o *Order) error
 }
 
 // infra/postgres/order_repository.go — インフラ層(実装)
 type PgOrderRepository struct{ db *sql.DB }
 
-func (r *PgOrderRepository) FindUnpaidOrders() ([]*Order, error) {
+func (r *PgOrderRepository) FindUnshippedOrders() ([]*Order, error) {
     // SQL の詳細はここに閉じ込める
 }
 ```
@@ -55,10 +55,10 @@ func (r *PgOrderRepository) FindUnpaidOrders() ([]*Order, error) {
 |---|---|
 | `type OrderRepository interface { ... }` | 3つのメソッドを持つことを約束するインターフェース |
 | `FindByID(id OrderID) (*Order, error)` | ID で注文を1件探す。見つかった注文(のポインタ)とエラーの2つを返す |
-| `FindUnpaidOrders() ([]*Order, error)` | 未入金の注文を全部探す。`[]*Order` は「注文へのポインタのスライス(並び)」 |
+| `FindUnshippedOrders() ([]*Order, error)` | 発送待ちの注文を全部探す。`[]*Order` は「注文へのポインタのスライス(並び)」 |
 | `Save(o *Order) error` | 注文を保存する。失敗したらエラーを返す |
 | `type PgOrderRepository struct{ db *sql.DB }` | PostgreSQL 版の実装。`*sql.DB` は Go 標準 `database/sql` パッケージの「DB への接続」 |
-| `func (r *PgOrderRepository) FindUnpaidOrders() ...` | 約束のメソッドの1つを実装する部分。中身(SQL を送る処理)は省略しているので、このままではコンパイルできない |
+| `func (r *PgOrderRepository) FindUnshippedOrders() ...` | 約束のメソッドの1つを実装する部分。中身(SQL を送る処理)は省略しているので、このままではコンパイルできない |
 
 テストでは同じインターフェースを満たすインメモリ実装(DB を使わず、メモリ上の map にデータを持つ実装)に差し替えれば、DB なしで集約とユースケースを検証できます。
 
@@ -77,14 +77,14 @@ import (
 type OrderID string
 
 type Order struct {
-	id   OrderID
-	paid bool
+	id      OrderID
+	shipped bool
 }
 
 // ドメイン層が決める「契約」: この3つのメソッドを持つものなら何でもよい
 type OrderRepository interface {
 	FindByID(id OrderID) (*Order, error)
-	FindUnpaidOrders() ([]*Order, error)
+	FindUnshippedOrders() ([]*Order, error)
 	Save(o *Order) error
 }
 
@@ -101,10 +101,10 @@ func (r *InMemoryOrderRepository) FindByID(id OrderID) (*Order, error) {
 	return o, nil
 }
 
-func (r *InMemoryOrderRepository) FindUnpaidOrders() ([]*Order, error) {
+func (r *InMemoryOrderRepository) FindUnshippedOrders() ([]*Order, error) {
 	var out []*Order
 	for _, o := range r.data {
-		if !o.paid {
+		if !o.shipped {
 			out = append(out, o)
 		}
 	}
@@ -117,21 +117,21 @@ func (r *InMemoryOrderRepository) Save(o *Order) error {
 }
 
 // 使う側はインターフェースしか知らない
-func CountUnpaid(repo OrderRepository) int {
-	orders, _ := repo.FindUnpaidOrders()
+func CountUnshipped(repo OrderRepository) int {
+	orders, _ := repo.FindUnshippedOrders()
 	return len(orders)
 }
 
 func main() {
 	var repo OrderRepository = &InMemoryOrderRepository{data: map[OrderID]*Order{}}
-	repo.Save(&Order{id: "o-001", paid: true})
-	repo.Save(&Order{id: "o-002", paid: false})
+	repo.Save(&Order{id: "o-001", shipped: true})
+	repo.Save(&Order{id: "o-002", shipped: false})
 
 	o, err := repo.FindByID("o-002")
-	fmt.Println(o.id, o.paid, err)
+	fmt.Println(o.id, o.shipped, err)
 	_, err = repo.FindByID("o-999")
 	fmt.Println(err)
-	fmt.Println("未入金の注文数:", CountUnpaid(repo))
+	fmt.Println("発送待ちの注文数:", CountUnshipped(repo))
 }
 ```
 
@@ -140,19 +140,19 @@ func main() {
 ```text
 o-002 false <nil>
 注文が見つかりません: o-999
-未入金の注文数: 1
+発送待ちの注文数: 1
 ```
 
 | 部分 | 意味 |
 |---|---|
 | `data map[OrderID]*Order` | 注文 ID をキー、注文を値とする map。これが DB の代わり |
 | `o, ok := r.data[id]` | map から取り出す。キーがあれば `ok` が true、なければ false |
-| `var out []*Order` | 空のスライスを用意し、未入金の注文を `append` で足していく |
-| `orders, _ := repo.FindUnpaidOrders()` | `_` は「この戻り値(ここではエラー)は使わない」という印 |
+| `var out []*Order` | 空のスライスを用意し、発送待ちの注文を `append` で足していく |
+| `orders, _ := repo.FindUnshippedOrders()` | `_` は「この戻り値(ここではエラー)は使わない」という印 |
 | `var repo OrderRepository = &InMemoryOrderRepository{...}` | インメモリ実装をインターフェース型の変数に入れる。3つのメソッドが1つでも欠けていると、ここでコンパイルエラーになる |
-| `CountUnpaid(repo)` | 使う側の関数はインターフェースしか知らない。本番で PostgreSQL 版を渡しても、同じコードのまま動く |
+| `CountUnshipped(repo)` | 使う側の関数はインターフェースしか知らない。本番で PostgreSQL 版を渡しても、同じコードのまま動く |
 
-出力の1行目は o-002 が見つかったこと(paid は false、エラーは `<nil>`)、2行目は存在しない ID のエラー、3行目は未入金が o-002 の1件であることを示しています。
+出力の1行目は o-002 が見つかったこと(shipped は false、エラーは `<nil>`)、2行目は存在しない ID のエラー、3行目は発送待ちが o-002 の1件であることを示しています。
 
 Python なら `typing.Protocol` で同じ「約束」を書けます。Go と同じく、メソッドがそろっていれば宣言なしで約束を満たした扱いになります。
 
@@ -161,15 +161,15 @@ from typing import Protocol
 
 
 class Order:
-    def __init__(self, order_id: str, paid: bool):
+    def __init__(self, order_id: str, shipped: bool):
         self.id = order_id
-        self.paid = paid
+        self.shipped = shipped
 
 
 # Go の interface に相当する「契約」
 class OrderRepository(Protocol):
     def find_by_id(self, order_id: str) -> Order: ...
-    def find_unpaid_orders(self) -> list[Order]: ...
+    def find_unshipped_orders(self) -> list[Order]: ...
     def save(self, order: Order) -> None: ...
 
 
@@ -180,34 +180,34 @@ class InMemoryOrderRepository:
     def find_by_id(self, order_id: str) -> Order:
         return self.data[order_id]
 
-    def find_unpaid_orders(self) -> list[Order]:
-        return [o for o in self.data.values() if not o.paid]
+    def find_unshipped_orders(self) -> list[Order]:
+        return [o for o in self.data.values() if not o.shipped]
 
     def save(self, order: Order) -> None:
         self.data[order.id] = order
 
 
-def count_unpaid(repo: OrderRepository) -> int:
-    return len(repo.find_unpaid_orders())
+def count_unshipped(repo: OrderRepository) -> int:
+    return len(repo.find_unshipped_orders())
 
 
 repo = InMemoryOrderRepository()
 repo.save(Order("o-001", True))
 repo.save(Order("o-002", False))
-print("未入金の注文数:", count_unpaid(repo))
+print("発送待ちの注文数:", count_unshipped(repo))
 ```
 
 実行結果:
 
 ```text
-未入金の注文数: 1
+発送待ちの注文数: 1
 ```
 
-`CountUnpaid(repo)` や `count_unpaid(repo)` のように、使う側が自分で DB 接続を作らず、外から渡してもらう形を**注入**(依存性の注入)と呼びます。テストでは本物の代わりにインメモリ実装を注入します。テスト用の偽物は**モック**や**フェイク**とも呼ばれます。CI(コードを push するたびに自動でテストを回す仕組み)に DB を用意しなくても、この方法でユースケースをテストできます。
+`CountUnshipped(repo)` や `count_unshipped(repo)` のように、使う側が自分で DB 接続を作らず、外から渡してもらう形を**注入**(依存性の注入)と呼びます。テストでは本物の代わりにインメモリ実装を注入します。テスト用の偽物は**モック**や**フェイク**とも呼ばれます。CI(コードを push するたびに自動でテストを回す仕組み)に DB を用意しなくても、この方法でユースケースをテストできます。
 
-💡 コツ: 検索メソッドは `SelectByStatus(1)` のような実装の言葉ではなく、`FindUnpaidOrders`(未入金の注文)のように**ユビキタス言語**(L2)で命名しましょう。呼び出し側のコードがそのまま業務の文章として読めるようになります。
+💡 コツ: 検索メソッドは `SelectByStatus(1)` のような実装の言葉ではなく、`FindUnshippedOrders`(発送待ちの注文)のように**ユビキタス言語**(L2)で命名しましょう。呼び出し側のコードがそのまま業務の文章として読めるようになります。
 
-最後に注意点をひとつ。「30日以上未入金なら自動キャンセル」のようなビジネスルールをリポジトリの中に書いてはいけません。リポジトリは出し入れの係であり、判断はドメインオブジェクト(集約やドメインサービス)の仕事です。
+最後に注意点をひとつ。「30日以上発送待ちなら自動キャンセル」のようなビジネスルールをリポジトリの中に書いてはいけません。リポジトリは出し入れの係であり、判断はドメインオブジェクト(集約やドメインサービス)の仕事です。
 
 ### 確認問題
 
@@ -241,7 +241,7 @@ print("未入金の注文数:", count_unpaid(repo))
 
 </details>
 
-**問3.** 「支払い期限を過ぎた注文の一覧」を取得するリポジトリメソッドの命名として、DDD の考え方に最も合うものはどれでしょう？
+**問3.** 「お届け予定日を過ぎても発送できていない注文の一覧」を取得するリポジトリメソッドの命名として、DDD の考え方に最も合うものはどれでしょう？
 
 1. SelectOrdersWhereStatusEquals2()
 2. FindOverdueOrders()
@@ -252,11 +252,11 @@ print("未入金の注文数:", count_unpaid(repo))
 
 正解: **2**
 
-`FindOverdueOrders`(期限超過の注文を探す)は、ドメインエキスパートが読んでも意味がわかるユビキタス言語による命名です。呼び出し側のコードが「期限超過の注文を探して督促する」という業務の文章のまま読めます。`StatusEquals2` や `ByFlag` は DB の実装都合(マジックナンバー)が漏れており、2 が何を意味するかの知識が呼び出し側に散らばります。`QueryOrdersTable(condition string)` は SQL 文字列を外から渡す設計で、抽象化の意味がなくなる最悪の形です。💡 メソッド名に業務の言葉が使えないときは、そもそもモデルの言葉が整理できていないサインです。
+`FindOverdueOrders`(予定日を過ぎた注文を探す)は、ドメインエキスパートが読んでも意味がわかるユビキタス言語による命名です。呼び出し側のコードが「予定日を過ぎた注文を探してお客様に連絡する」という業務の文章のまま読めます。`StatusEquals2` や `ByFlag` は DB の実装都合(マジックナンバー)が漏れており、2 が何を意味するかの知識が呼び出し側に散らばります。`QueryOrdersTable(condition string)` は SQL 文字列を外から渡す設計で、抽象化の意味がなくなる最悪の形です。💡 メソッド名に業務の言葉が使えないときは、そもそもモデルの言葉が整理できていないサインです。
 
 </details>
 
-**問4.** レビュー中に、PostgreSQL 用リポジトリ実装の Save メソッド内で「未入金のまま30日経過していたら注文を自動キャンセルする」処理を見つけました。最も適切な指摘はどれでしょう？
+**問4.** レビュー中に、PostgreSQL 用リポジトリ実装の Save メソッド内で「発送待ちのまま30日経過していたら注文を自動キャンセルする」処理を見つけました。最も適切な指摘はどれでしょう？
 
 1. 保存のたびにチェックできて効率的なので、このままでよい
 2. SQL のトリガーに移すべきである
@@ -312,10 +312,10 @@ Go のインターフェースは、書かれたメソッドをすべて同じ�
 | 状況 | 手段 |
 |---|---|
 | 引数の検証だけで作れる | コンストラクタ関数(L6 で見た `NewX` 形式の生成関数) `NewOrder(...)` で十分 |
-| 生成に他集約の情報が要る(顧客ランクで与信枠が変わる等) | ファクトリ |
+| 生成に他集約の情報が要る(顧客ランクで1回の注文の上限額が変わる等) | ファクトリ |
 | 生成ルールが複雑・条件分岐が多い | ファクトリ |
 
-与信枠は「後払いで買ってよい金額の上限」のことです。
+たとえば家具通販の会社で「一般会員は1回の注文が5万円まで、ゴールド会員は20万円まで」と決まっていれば、注文を作るときに顧客という別の集約の情報が要ります。
 
 もうひとつ重要なのが、**新規生成 (create) と再構築 (reconstitute) の区別**です。再構築とは、DB に保存済みのデータから集約を復元することです。
 
@@ -346,7 +346,7 @@ func ReconstructOrder(id OrderID, items []OrderItem, status Status) *Order {
 
 ### 動かして確かめる
 
-新規生成・再構築に加えて、顧客のランクで与信枠が変わるファクトリ `OrderFactory.CreateFor` も入れた完全版です(簡単のため、明細は金額の数字だけにしています)。
+新規生成・再構築に加えて、顧客のランクで1回の注文の上限額が変わるファクトリ `OrderFactory.CreateFor` も入れた完全版です(簡単のため、明細は金額の数字だけにしています)。
 
 ```go
 package main
@@ -359,7 +359,7 @@ import (
 const maxItems = 10
 
 var ErrTooManyItems = errors.New("明細は10行までです")
-var ErrOverCreditLimit = errors.New("与信枠を超えています")
+var ErrOverOrderLimit = errors.New("1回の注文の上限額を超えています")
 
 type Order struct {
 	id     string
@@ -388,7 +388,7 @@ type Customer struct {
 type OrderFactory struct{}
 
 func (f OrderFactory) CreateFor(c Customer, id string, items []int) (*Order, error) {
-	limit := 50000 // 一般会員の与信枠
+	limit := 50000 // 一般会員の、1回の注文の上限額
 	if c.rank == "gold" {
 		limit = 200000
 	}
@@ -397,7 +397,7 @@ func (f OrderFactory) CreateFor(c Customer, id string, items []int) (*Order, err
 		total += p
 	}
 	if total > limit {
-		return nil, ErrOverCreditLimit
+		return nil, ErrOverOrderLimit
 	}
 	return NewOrder(id, items)
 }
@@ -424,7 +424,7 @@ func main() {
 ```text
 新規生成(12行): 明細は10行までです
 再構築(12行): o-000 12 行 確定
-一般会員 8万円: 与信枠を超えています
+一般会員 8万円: 1回の注文の上限額を超えています
 ゴールド会員 8万円: o-003 下書き <nil>
 ```
 
@@ -432,10 +432,10 @@ func main() {
 |---|---|
 | 新規生成(12行) | `NewOrder` が「10行まで」のルールで生成を拒んだ |
 | 再構築(12行) | 同じ12行でも `ReconstructOrder` は検査せずに復元した(ルール追加前に保存された注文の読み込みを想定) |
-| 一般会員 8万円 | ファクトリが顧客(別集約)のランクを見て、与信枠 5 万円を超えるので拒んだ |
-| ゴールド会員 8万円 | 与信枠 20 万円以内なので、最後に `NewOrder` を呼んで「下書き」の注文ができた |
+| 一般会員 8万円 | ファクトリが顧客(別集約)のランクを見て、上限額 5 万円を超えるので拒んだ |
+| ゴールド会員 8万円 | 上限額 20 万円以内なので、最後に `NewOrder` を呼んで「下書き」の注文ができた |
 
-ファクトリ `CreateFor` は、顧客という別集約の情報を引数で受け取り、与信のルールを適用してから `NewOrder` に生成を任せています。注文のコンストラクタの中で顧客を DB から読みに行く必要がありません。
+ファクトリ `CreateFor` は、顧客という別集約の情報を引数で受け取り、上限額のルールを適用してから `NewOrder` に生成を任せています。注文のコンストラクタの中で顧客を DB から読みに行く必要がありません。
 
 ### この章の問題に出てくる用語
 
@@ -493,18 +493,18 @@ func main() {
 
 </details>
 
-**問4.** 「注文の与信枠は顧客のランク(別集約)によって決まる」ため、注文の新規生成に顧客情報が必要になりました。最も適切な設計はどれでしょう？
+**問4.** 「1回の注文の上限額は顧客のランク(別集約)によって決まる」ため、注文の新規生成に顧客情報が必要になりました。最も適切な設計はどれでしょう？
 
 1. Order のコンストラクタ内で CustomerRepository を呼び出して顧客を取得する
-2. 与信チェックを省略し、あとでバッチで検証する
-3. 顧客情報を引数に取るファクトリ(例: OrderFactory.CreateFor(customer, items))に生成を任せ、生成時に与信ルールを適用する
-4. アプリケーションサービスに if 文で与信ロジックを直接書く
+2. 上限額のチェックを省略し、あとでバッチで検証する
+3. 顧客情報を引数に取るファクトリ(例: OrderFactory.CreateFor(customer, items))に生成を任せ、生成時に上限額のルールを適用する
+4. アプリケーションサービスに if 文で上限額のロジックを直接書く
 
 <details><summary>答えと解説</summary>
 
 正解: **3**
 
-他集約の情報を使う生成は、ファクトリの出番の典型です。顧客を引数で受け取るファクトリにすれば、与信ルールがドメイン層の1箇所に集まり、テストも「ランクBの顧客は50万円まで」のように書けます。コンストラクタ内からリポジトリを呼ぶと、ドメインオブジェクトがインフラに依存し、テストのたびにDBが要る設計になります。アプリケーションサービスに if 文で書くとルールがユースケースごとに重複し始めます(貧血化の入口)。バッチで後追い検証は、不正な注文が一時的に存在することを許す別の設計判断であり、与信のような即時性が求められるルールには不適です。
+他集約の情報を使う生成は、ファクトリの出番の典型です。顧客を引数で受け取るファクトリにすれば、上限額のルールがドメイン層の1箇所に集まり、テストも「ランクBの顧客は50万円まで」のように書けます。コンストラクタ内からリポジトリを呼ぶと、ドメインオブジェクトがインフラに依存し、テストのたびにDBが要る設計になります。アプリケーションサービスに if 文で書くとルールがユースケースごとに重複し始めます(貧血化の入口)。バッチで後追い検証は、不正な注文が一時的に存在することを許す別の設計判断であり、注文上限のような、生成の瞬間に守るべきルールには不適です。
 
 </details>
 
